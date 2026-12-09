@@ -160,10 +160,49 @@ def fetch_media(url: str, workdir: Path) -> dict:
         imgs = [p for p in workdir.glob("media*") if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp")]
         out["frames"] = [shrink_image(p, workdir) for p in imgs[:MAX_FRAMES]]
         out["frames"] = [f for f in out["frames"] if f]
+    if not out["info"]:
+        out["info"] = oembed(url)
+        thumb = out["info"].pop("_thumbnail", None)
+        if thumb and not out["frames"]:
+            img = download_image(thumb, workdir)
+            if img:
+                out["frames"] = [img]
     subs = sorted(workdir.glob("media*.vtt")) + sorted(workdir.glob("media*.srt"))
     if subs:
         out["subtitles"] = clean_subtitles(subs[0].read_text(errors="ignore"))
     return out
+
+
+def oembed(url: str) -> dict:
+    """Official public embed info (caption, creator, cover image). Used when
+    the video itself can't be downloaded."""
+    endpoints = {
+        "TikTok": "https://www.tiktok.com/oembed",
+        "YouTube": "https://www.youtube.com/oembed",
+    }
+    ep = endpoints.get(detect_platform(url))
+    if not ep:
+        return {}
+    try:
+        r = httpx.get(ep, params={"url": url, "format": "json"}, timeout=15, follow_redirects=True)
+        r.raise_for_status()
+        d = r.json()
+        return {"title": "", "description": d.get("title", ""),
+                "uploader": d.get("author_unique_id") or d.get("author_name", ""),
+                "_thumbnail": d.get("thumbnail_url")}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def download_image(src: str, workdir: Path) -> Path | None:
+    try:
+        r = httpx.get(src, timeout=20, follow_redirects=True)
+        r.raise_for_status()
+        raw = workdir / "cover_raw"
+        raw.write_bytes(r.content)
+        return shrink_image(raw, workdir)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def run_ffmpeg(args: list[str]) -> bool:
