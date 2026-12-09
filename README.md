@@ -59,6 +59,18 @@ Each note has properties (`category`, `tags`, `platform`, `status: new`). That m
 - change `status` to `tried` or `keep` as you work through ideas
 - find the transcript inside a collapsed block at the bottom of each note
 
+## 4. Send captures to the brain
+
+The service also keeps every capture so another program can pull them later. Captures are stored in a small SQLite file at `/data/captures.db`.
+
+1. In Railway, open the service and go to **Settings › Volumes**. Add a volume and mount it at `/data`. Without a volume the file is lost on every redeploy. (You can use a different folder by setting `DATA_DIR`.)
+2. Make sure `CAPTURE_TOKEN` is set. The list is never served without it.
+3. Call `GET /captures?after=<id>&limit=<n>` with the `X-Capture-Token` header. It returns `{"captures": [...]}`, oldest first, only captures with an id above `after` (default 0). `limit` defaults to 200 and tops out at 500. Each item has `id`, `captured_at`, `url`, `platform`, `creator`, `title`, `summary`, `try_this`, `category`, `tags`, `note`, `warnings` and `markdown`. Remember the highest `id` you got and pass it as `after` next time.
+
+`POST /capture` also returns the new `id`. If the volume is missing or not writable, the capture still works as before. The response just has `"id": null` and a "Not saved for brain" warning.
+
+Once the brain is pulling captures, the Shortcut's **Save File** step (and the steps that build the file name) is optional. You can drop them if you no longer want notes in Obsidian.
+
 ---
 
 ## Troubleshooting
