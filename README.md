@@ -26,7 +26,7 @@ If a video can't be downloaded (Instagram sometimes blocks this), you still get 
 | `CATEGORIES` *(optional)* | Your own comma-separated list. The default covers OnArk, Systems That Care, Pulsily, Church & Ministry, Leadership, Book & Writing, Garden & Plants, Home, Business & Marketing, Tech & AI, Productivity and Personal. |
 
 4. Under **Settings › Networking**, choose **Generate Domain**. Copy the URL, for example `https://reel-capture-production.up.railway.app`.
-5. Open that URL in Safari. You should see "Reel Capture is running."
+5. Open that URL in Safari. You should see the illustrated how-to page.
 
 ## 2. Build the iPhone Shortcut (about 5 minutes)
 

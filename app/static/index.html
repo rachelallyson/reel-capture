@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reel Capture: how to use it</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --ink:#1F2A26; --paper:#EEF2EC; --leaf:#3F7D58; --sprout:#CFE6BF;
+    --card:#FFFFFF; --obsidian:#7A5AF8; --muted:#5C6B64; --line:#D5DED2;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--paper);color:var(--ink);
+    font:400 18px/1.6 "Atkinson Hyperlegible",system-ui,sans-serif}
+  h1,h2,h3{font-family:"Bricolage Grotesque",system-ui,sans-serif;line-height:1.05;margin:0}
+  a{color:var(--leaf)}
+  :focus-visible{outline:3px solid var(--obsidian);outline-offset:3px;border-radius:6px}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 24px}
+  code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.88em}
+  code{background:var(--sprout);padding:1px 6px;border-radius:5px}
+
+  /* hero */
+  .hero{display:grid;grid-template-columns:1.15fr .85fr;gap:48px;align-items:center;padding-top:72px;padding-bottom:56px}
+  .hero h1{font-size:clamp(52px,8vw,104px);font-weight:800;letter-spacing:-.035em}
+  .hero h1 span{display:block}
+  .hero h1 span:nth-child(2){color:var(--leaf)}
+  .hero h1 span:nth-child(3){color:var(--obsidian)}
+  .hero p{font-size:21px;max-width:30em;color:var(--muted);margin:28px 0 0}
+  .hero nav{margin-top:28px;display:flex;gap:12px;flex-wrap:wrap}
+  .btn{display:inline-block;padding:12px 20px;border-radius:999px;text-decoration:none;font-weight:700;
+    background:var(--ink);color:var(--paper)}
+  .btn.ghost{background:transparent;color:var(--ink);box-shadow:inset 0 0 0 2px var(--ink)}
+
+  /* phone mockups */
+  .phone{width:260px;height:530px;border-radius:44px;background:#111a17;padding:12px;margin:0 auto;
+    box-shadow:0 30px 60px -30px rgba(31,42,38,.55);position:relative}
+  .screen{width:100%;height:100%;border-radius:34px;overflow:hidden;position:relative;background:#000}
+  .notch{position:absolute;top:10px;left:50%;transform:translateX(-50%);width:84px;height:24px;
+    background:#111a17;border-radius:14px;z-index:5}
+  .reel{position:absolute;inset:0;background:
+    radial-gradient(120% 70% at 30% 20%,#6fa67f 0,#2b5a3e 45%,#15241c 100%)}
+  .reel .sprouts{position:absolute;left:50%;top:38%;transform:translate(-50%,-50%);width:150px}
+  .overlay-text{position:absolute;left:16px;right:56px;top:96px;color:#fff;font:700 17px/1.25 "Bricolage Grotesque";
+    text-shadow:0 2px 8px rgba(0,0,0,.4)}
+  .overlay-text em{font-style:normal;background:#fff;color:#1F2A26;padding:0 5px;border-radius:4px}
+  .rail{position:absolute;right:12px;bottom:110px;display:flex;flex-direction:column;gap:18px;align-items:center}
+  .rail i{display:block;width:30px;height:30px;border-radius:50%;background:rgba(255,255,255,.88)}
+  .rail .share{background:#fff;display:grid;place-items:center}
+  .caption{position:absolute;left:14px;right:60px;bottom:28px;color:#fff;font-size:12.5px;line-height:1.35}
+  .caption b{display:block;font-size:13.5px}
+  .sheet{position:absolute;left:0;right:0;bottom:0;background:#f2f2f7;border-radius:22px 22px 0 0;
+    padding:16px 14px 22px;transform:translateY(105%);font-family:system-ui,sans-serif;font-size:12px;color:#111}
+  .sheet .apps{display:flex;gap:12px;margin-bottom:12px}
+  .sheet .apps div{width:46px;text-align:center;font-size:10px}
+  .sheet .apps div i{display:block;width:46px;height:46px;border-radius:12px;margin-bottom:4px}
+  .sheet .row{background:#fff;border-radius:10px;padding:11px 12px;margin-top:6px;display:flex;justify-content:space-between;align-items:center}
+  .sheet .row.hit{background:var(--sprout);font-weight:700}
+  .toast{position:absolute;left:10px;right:10px;top:44px;background:rgba(250,250,250,.97);border-radius:16px;
+    padding:10px 12px;font:12.5px/1.3 system-ui,sans-serif;color:#111;display:flex;gap:10px;align-items:center;
+    transform:translateY(-140%);box-shadow:0 8px 24px rgba(0,0,0,.25)}
+  .toast .ico{width:30px;height:30px;border-radius:8px;background:var(--leaf);display:grid;place-items:center;color:#fff;font-size:16px}
+  .tap{position:absolute;width:34px;height:34px;border-radius:50%;background:rgba(255,255,255,.55);
+    box-shadow:0 0 0 3px rgba(255,255,255,.9);opacity:0;pointer-events:none}
+
+  /* the one orchestrated animation: share -> sheet -> saved */
+  .hero .phone .overlay-text{top:126px}
+  .hero .phone .tap.t1{right:10px;bottom:106px;animation:tap1 8s infinite}
+  .hero .phone .sheet{animation:sheet 8s infinite}
+  .hero .phone .tap.t2{right:16px;bottom:62px;animation:tap2 8s infinite}
+  .hero .phone .toast{animation:toast 8s infinite}
+  @keyframes tap1{0%,10%{opacity:0;transform:scale(.6)}14%{opacity:1;transform:scale(1)}20%,100%{opacity:0}}
+  @keyframes sheet{0%,18%{transform:translateY(105%)}26%,58%{transform:translateY(0)}64%,100%{transform:translateY(105%)}}
+  @keyframes tap2{0%,40%{opacity:0;transform:scale(.6)}46%{opacity:1;transform:scale(1)}54%,100%{opacity:0}}
+  @keyframes toast{0%,62%{transform:translateY(-140%)}68%,92%{transform:translateY(0)}98%,100%{transform:translateY(-140%)}}
+  @media (prefers-reduced-motion:reduce){
+    .hero .phone *{animation:none!important}
+    .hero .phone .toast{transform:translateY(0)}
+  }
+
+  section{padding:64px 0;border-top:2px solid var(--line)}
+  section > .wrap > h2{font-size:clamp(34px,5vw,52px);font-weight:800;letter-spacing:-.025em;max-width:16em}
+  .lede{color:var(--muted);max-width:36em;margin:14px 0 0;font-size:19px}
+
+  /* daily steps */
+  .steps{display:grid;grid-template-columns:repeat(3,1fr);gap:28px;margin-top:40px;counter-reset:s}
+  .step{counter-increment:s}
+  .step h3{font-size:24px;margin:22px 0 8px;display:flex;gap:12px;align-items:baseline}
+  .step h3::before{content:counter(s);font-size:15px;width:30px;height:30px;flex:none;border-radius:50%;
+    background:var(--ink);color:var(--paper);display:inline-grid;place-items:center;transform:translateY(-3px)}
+  .step p{margin:0;color:var(--muted)}
+  .step .phone{width:220px;height:450px;border-radius:38px;padding:10px}
+  .step .screen{border-radius:29px}
+  .step .sheet{transform:none}
+  .step .toast{transform:none}
+  .step .tap{opacity:1}
+
+  /* note mockup */
+  .note-grid{display:grid;grid-template-columns:1.1fr .9fr;gap:40px;margin-top:40px;align-items:start}
+  .obs{background:#1e1e24;color:#dcddde;border-radius:16px;overflow:hidden;font:15px/1.55 system-ui,sans-serif;
+    box-shadow:0 30px 60px -34px rgba(31,42,38,.6)}
+  .obs .bar{display:flex;gap:7px;padding:12px 14px;background:#26262e}
+  .obs .bar i{width:11px;height:11px;border-radius:50%;background:#555}
+  .obs .bar span{margin-left:10px;font-size:12px;color:#999}
+  .obs .body{padding:20px 26px 26px}
+  .obs .props{border-bottom:1px solid #333;padding-bottom:12px;margin-bottom:14px;font-size:13px;display:grid;
+    grid-template-columns:90px 1fr;row-gap:4px}
+  .obs .props dt{color:#888}
+  .obs .props dd{margin:0}
+  .obs .tag{display:inline-block;background:#3a2f6b;color:#c9bcff;border-radius:999px;padding:0 9px;font-size:12px;margin:0 4px 2px 0}
+  .obs h4{font:700 22px/1.2 system-ui,sans-serif;color:#fff;margin:0 0 6px}
+  .obs h5{font:700 15px/1.3 system-ui,sans-serif;color:#fff;margin:16px 0 4px}
+  .obs a{color:#a88bfa}
+  .obs ul{margin:0;padding-left:20px}
+  .obs .cb{list-style:none;padding-left:0}
+  .obs .cb li::before{content:"";display:inline-block;width:13px;height:13px;border:1.5px solid #888;border-radius:3px;margin-right:8px;vertical-align:-1px}
+  .obs .callout{margin-top:14px;background:#2a2a33;border-left:3px solid #a88bfa;border-radius:6px;padding:8px 12px;font-size:13px;color:#aaa}
+  .anatomy{list-style:none;margin:0;padding:0}
+  .anatomy li{padding:14px 0;border-bottom:1px solid var(--line)}
+  .anatomy b{display:block;font-family:"Bricolage Grotesque";font-size:19px}
+  .anatomy span{color:var(--muted)}
+
+  /* setup: shortcuts actions */
+  .setup{display:grid;grid-template-columns:.9fr 1.1fr;gap:48px;margin-top:40px;align-items:start}
+  .prep ol{padding-left:22px;margin:0}
+  .prep li{margin-bottom:14px}
+  .field{display:flex;gap:10px;align-items:center;background:var(--card);border:2px solid var(--line);
+    border-radius:12px;padding:10px 12px;margin:8px 0 18px}
+  .field code{background:none;padding:0;flex:1;overflow-wrap:anywhere}
+  .copy{border:0;background:var(--ink);color:var(--paper);border-radius:8px;padding:6px 12px;font:700 13px/1 inherit;cursor:pointer}
+  .actions{display:flex;flex-direction:column;gap:0}
+  .act{background:var(--card);border-radius:16px;padding:14px 16px;font:15px/1.45 system-ui,sans-serif;position:relative;
+    box-shadow:0 1px 0 var(--line)}
+  .act + .act{margin-top:22px}
+  .act + .act::before{content:"";position:absolute;left:30px;top:-22px;height:22px;border-left:2px dashed #b8c4b4}
+  .act .head{display:flex;gap:10px;align-items:center;font-weight:700}
+  .act .ai{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;color:#fff;font-size:15px;flex:none}
+  .act .sub{margin:8px 0 0 38px;color:#444;font-size:14px}
+  .act .kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:8px 0 0 38px;font-size:14px}
+  .act .kv span:nth-child(odd){color:#888}
+  .pill{display:inline-block;background:#e6e1ff;color:#4b35b8;border-radius:6px;padding:0 6px;font-weight:700}
+  .blue{background:#2f80ed}.gray{background:#8e8e93}.orange{background:#f2994a}.green{background:#3F7D58}.purple{background:#7A5AF8}
+
+  /* troubleshooting */
+  details{border-bottom:2px solid var(--line);padding:16px 0}
+  details:first-of-type{margin-top:28px}
+  summary{cursor:pointer;font:700 20px/1.3 "Bricolage Grotesque";list-style:none;display:flex;justify-content:space-between;gap:16px}
+  summary::after{content:"+";font-size:26px;line-height:1;color:var(--leaf)}
+  details[open] summary::after{content:"–"}
+  details p{margin:10px 0 0;color:var(--muted);max-width:44em}
+  footer{padding:40px 0 60px;color:var(--muted);font-size:15px}
+
+  @media (max-width:860px){
+    .hero,.note-grid,.setup{grid-template-columns:1fr}
+    .hero{padding-top:40px;gap:40px}
+    .steps{grid-template-columns:1fr;gap:48px}
+  }
+</style>
+</head>
+<body>
+
+<header class="wrap hero">
+  <div>
+    <h1><span>See it.</span><span>Share it.</span><span>Keep it.</span></h1>
+    <p>When a TikTok or Instagram reel has an idea worth keeping, share it to <b>Save Idea</b>. About half a minute later it's a finished note in your Obsidian vault, with a summary, takeaways, what was on screen and a link back to the reel.</p>
+    <nav>
+      <a class="btn" href="#daily">How to use it</a>
+      <a class="btn ghost" href="#setup">Set up the Shortcut</a>
+    </nav>
+  </div>
+  <div class="phone" aria-label="Animation: tapping Share on a reel, choosing Save Idea, and a Saved notification appearing" role="img">
+    <div class="screen">
+      <div class="notch"></div>
+      <div class="reel">
+        <svg class="sprouts" viewBox="0 0 150 120" aria-hidden="true">
+          <rect x="10" y="82" width="130" height="30" rx="6" fill="#8a5a3b"/>
+          <g stroke="#cfe6bf" stroke-width="3" fill="none" stroke-linecap="round">
+            <path d="M30 84 C30 64 26 56 22 48"/><path d="M48 84 C48 60 54 52 58 44"/><path d="M66 84 C66 62 62 54 60 46"/>
+            <path d="M84 84 C84 58 90 50 94 42"/><path d="M102 84 C102 64 98 56 96 48"/><path d="M120 84 C120 62 124 54 128 48"/>
+          </g>
+          <g fill="#b9d8a8"><ellipse cx="18" cy="44" rx="9" ry="5"/><ellipse cx="62" cy="40" rx="9" ry="5"/><ellipse cx="56" cy="42" rx="8" ry="4"/><ellipse cx="98" cy="38" rx="9" ry="5"/><ellipse cx="92" cy="44" rx="8" ry="4"/><ellipse cx="132" cy="44" rx="9" ry="5"/></g>
+        </svg>
+        <div class="overlay-text">3 microgreens you can grow on your <em>kitchen counter</em></div>
+        <div class="rail"><i></i><i></i><i class="share"><svg width="16" height="16" viewBox="0 0 24 24" fill="#111"><path d="M14 4l8 8-8 8v-5c-6 0-10 2-12 6 1-7 5-11 12-12z"/></svg></i></div>
+        <div class="caption"><b>@plantmom.daily</b>No grow light needed 🌱 #microgreens</div>
+      </div>
+      <div class="sheet">
+        <div class="apps"><div><i style="background:#34c759"></i>Messages</div><div><i style="background:#2f80ed"></i>Mail</div><div><i style="background:#7A5AF8"></i>Obsidian</div><div><i style="background:#ffcc00"></i>Notes</div></div>
+        <div class="row">Copy link <span>⧉</span></div>
+        <div class="row hit">💡 Save Idea <span>›</span></div>
+        <div class="row">Add to Reading List <span>∞</span></div>
+      </div>
+      <div class="toast"><div class="ico">💡</div><div><b>Save Idea</b><br>Saved: Countertop microgreens</div></div>
+      <div class="tap t1"></div><div class="tap t2"></div>
+    </div>
+  </div>
+</header>
+
+<section id="daily">
+  <div class="wrap">
+    <h2>Using it every day</h2>
+    <p class="lede">Three taps and you can keep scrolling. The note gets written on the server.</p>
+    <div class="steps">
+      <div class="step">
+        <div class="phone" role="img" aria-label="A reel with the Share button highlighted">
+          <div class="screen"><div class="notch"></div>
+            <div class="reel">
+              <div class="overlay-text">The 5-minute Sunday <em>check-in system</em> for volunteers</div>
+              <div class="rail"><i></i><i></i><i class="share"><svg width="16" height="16" viewBox="0 0 24 24" fill="#111"><path d="M14 4l8 8-8 8v-5c-6 0-10 2-12 6 1-7 5-11 12-12z"/></svg></i></div>
+              <div class="caption"><b>@churchops</b>Save this for Sunday</div>
+            </div>
+            <div class="tap" style="right:8px;bottom:104px"></div>
+          </div>
+        </div>
+        <h3>Tap Share on the reel</h3>
+        <p>On Instagram it's the paper-plane icon. On TikTok it's the arrow on the right.</p>
+      </div>
+      <div class="step">
+        <div class="phone" role="img" aria-label="The iPhone share sheet with Save Idea highlighted">
+          <div class="screen"><div class="notch"></div>
+            <div class="reel"></div>
+            <div class="sheet">
+              <div class="apps"><div><i style="background:#34c759"></i>Messages</div><div><i style="background:#2f80ed"></i>Mail</div><div><i style="background:#7A5AF8"></i>Obsidian</div></div>
+              <div class="row">Copy link <span>⧉</span></div>
+              <div class="row hit">💡 Save Idea <span>›</span></div>
+              <div class="row">Edit Actions… <span></span></div>
+            </div>
+            <div class="tap" style="right:14px;bottom:60px"></div>
+          </div>
+        </div>
+        <h3>Choose Save Idea</h3>
+        <p>On TikTok, tap <b>More</b> (or "Share to…") to get the iPhone share sheet. If it isn't there, tap <b>Copy link</b> and run Save Idea from your home screen. It reads the link from your clipboard.</p>
+      </div>
+      <div class="step">
+        <div class="phone" role="img" aria-label="A Saved notification at the top of the screen">
+          <div class="screen"><div class="notch"></div>
+            <div class="reel"><div class="overlay-text" style="top:150px;opacity:.5">…keep scrolling</div></div>
+            <div class="toast"><div class="ico">💡</div><div><b>Save Idea</b><br>Saved: Sunday volunteer check-in system</div></div>
+          </div>
+        </div>
+        <h3>Wait for "Saved"</h3>
+        <p>It usually takes 10–40 seconds. Keep the share sheet open until the notification shows. Then the note is in your vault's <code>Ideas</code> folder.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>What shows up in Obsidian</h2>
+    <p class="lede">The service listens to the audio, looks at about ten frames from the video and reads the caption. Claude then writes up the idea, not just the video.</p>
+    <div class="note-grid">
+      <div class="obs" role="img" aria-label="Example Obsidian note">
+        <div class="bar"><i></i><i></i><i></i><span>Ideas / 2026-12-09 Countertop microgreens radish pea sunflower.md</span></div>
+        <div class="body">
+          <dl class="props">
+            <dt>category</dt><dd>Garden &amp; Plants</dd>
+            <dt>tags</dt><dd><span class="tag">idea</span><span class="tag">tiktok</span><span class="tag">microgreens</span><span class="tag">indoor-garden</span></dd>
+            <dt>status</dt><dd>new</dd>
+          </dl>
+          <h4>Countertop microgreens: radish, pea &amp; sunflower</h4>
+          <a href="#" onclick="return false">Watch on TikTok</a> · plantmom.daily
+          <h5>The idea</h5>
+          Three fast microgreens that grow on a sunny counter with no grow light.
+          <h5>Takeaways</h5>
+          <ul><li>Soak pea and sunflower seeds 8–12 hours first</li><li>Keep trays covered for 3 days, then uncover</li><li>Harvest in 7–10 days</li></ul>
+          <h5>On screen</h5>
+          <ul><li>Text overlay: "Day 3: uncover + water from below"</li><li>Shallow 10×20 trays with drainage holes</li></ul>
+          <h5>Try this</h5>
+          <ul class="cb"><li>Order radish seeds and start one tray this week</li></ul>
+          <div class="callout">▸ Transcript (collapsed)</div>
+        </div>
+      </div>
+      <ul class="anatomy">
+        <li><b>Properties</b><span>Each note gets a category, tags, the platform and <code>status: new</code>, so you can sort and filter. Change status to <code>tried</code> or <code>keep</code> as you go.</span></li>
+        <li><b>The idea and takeaways</b><span>What the idea is and the useful specifics: names, numbers, steps.</span></li>
+        <li><b>On screen</b><span>Text overlays and anything demonstrated. Many reels put the real content in text over music.</span></li>
+        <li><b>Try this</b><span>One concrete next step, as a checkbox.</span></li>
+        <li><b>Transcript</b><span>Collapsed at the bottom. Open it when you want exact wording.</span></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="setup">
+  <div class="wrap">
+    <h2>Setting up the Shortcut (once)</h2>
+    <p class="lede">Takes about five minutes. Open the Shortcuts app, tap <b>+</b> and name the shortcut <b>Save Idea</b>. Then add these actions in order.</p>
+    <div class="setup">
+      <div class="prep">
+        <p><b>You'll need two things:</b></p>
+        <p>Your capture address:</p>
+        <div class="field"><code id="endpoint">…/capture</code><button class="copy" data-copy="endpoint">Copy</button></div>
+        <p>Your capture token: the <code>CAPTURE_TOKEN</code> value in Railway › reel-capture › Variables. It's the password that stops anyone else from using your service. It isn't shown on this page because the page is public.</p>
+        <p style="margin-top:28px"><b>Before you add actions:</b></p>
+        <ol>
+          <li>Tap the <b>ⓘ</b> at the bottom and turn on <b>Show in Share Sheet</b>.</li>
+          <li>At the top of the shortcut, set it to receive <b>URLs</b> and <b>Text</b>.</li>
+          <li>Set <i>If there's no input</i> to <b>Get Clipboard</b>.</li>
+        </ol>
+      </div>
+      <div class="actions">
+        <div class="act"><div class="head"><span class="ai blue">↓</span>Get Contents of URL</div>
+          <div class="kv"><span>URL</span><span class="mono" id="endpoint2">…/capture</span>
+          <span>Method</span><span>POST</span>
+          <span>Headers</span><span><span class="mono">X-Capture-Token</span> = your token</span>
+          <span>Body</span><span>JSON · <span class="mono">url</span> (Text) = <span class="pill">Shortcut Input</span></span></div></div>
+        <div class="act"><div class="head"><span class="ai orange">{}</span>Get Dictionary Value</div>
+          <div class="sub">Get <b>Value</b> for <span class="mono">filename</span> in <span class="pill">Contents of URL</span></div></div>
+        <div class="act"><div class="head"><span class="ai gray">x</span>Set Variable</div>
+          <div class="sub">Set <span class="mono">FileName</span> to <span class="pill">Dictionary Value</span></div></div>
+        <div class="act"><div class="head"><span class="ai orange">{}</span>Get Dictionary Value</div>
+          <div class="sub">Get <b>Value</b> for <span class="mono">markdown</span> in <span class="pill">Contents of URL</span></div></div>
+        <div class="act"><div class="head"><span class="ai gray">Aa</span>Set Name</div>
+          <div class="sub">Set name of <span class="pill">Dictionary Value</span> to <span class="pill">FileName</span></div></div>
+        <div class="act"><div class="head"><span class="ai purple">⇣</span>Save File</div>
+          <div class="kv"><span>Save</span><span><span class="pill">Renamed Item</span></span>
+          <span>Ask where</span><span>Off</span>
+          <span>Folder</span><span>iCloud Drive › Obsidian › <i>your vault</i></span>
+          <span>Subpath</span><span class="mono">Ideas/</span>
+          <span>Overwrite</span><span>Off</span></div></div>
+        <div class="act"><div class="head"><span class="ai green">💡</span>Show Notification</div>
+          <div class="sub">Saved 💡</div></div>
+      </div>
+    </div>
+    <p class="lede" style="margin-top:36px"><b>Optional:</b> to add your own thought, put <b>Ask for Input</b> ("Any thoughts?") before the first action. Then add a second JSON key, <span class="mono">note</span> = <span class="pill">Provided Input</span>. It shows at the top of the note. Leave it out if you want saving to stay one tap.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>If something looks off</h2>
+    <details><summary>The note says "Couldn't fetch the video"</summary>
+      <p>TikTok and Instagram sometimes block cloud servers from downloading videos. The note still keeps the link. For TikTok it also gets the caption, creator and cover image, and Claude summarizes from those. If you want the full version, open the reel and share it again later.</p></details>
+    <details><summary>Save Idea isn't in the share sheet</summary>
+      <p>Scroll to the bottom of the share sheet, tap <b>Edit Actions…</b> and add Save Idea to Favorites. In TikTok, tap <b>More</b> first. You can also copy the link and run Save Idea from your home screen or with Siri.</p></details>
+    <details><summary>The Shortcut shows an error about the token</summary>
+      <p>Check that the header is spelled <span class="mono">X-Capture-Token</span> and that its value exactly matches <code>CAPTURE_TOKEN</code> in Railway.</p></details>
+    <details><summary>Notes aren't showing up in Obsidian</summary>
+      <p>Open the Files app, go to iCloud Drive › Obsidian › your vault › Ideas and check whether the file is there. If it is, give iCloud a moment to sync. If it isn't, check the Save File folder in the Shortcut.</p></details>
+    <details><summary>It stopped working on TikTok or Instagram altogether</summary>
+      <p>The platforms change often. Redeploying the service in Railway installs the newest downloader, which usually fixes it.</p></details>
+  </div>
+</section>
+
+<footer class="wrap">Reel Capture is your own private service. If this page loads, the service is running.</footer>
+
+<script>
+  const ep = location.origin + "/capture";
+  document.getElementById("endpoint").textContent = ep;
+  document.getElementById("endpoint2").textContent = ep;
+  document.querySelectorAll(".copy").forEach(b => b.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(document.getElementById(b.dataset.copy).textContent);
+      b.textContent = "Copied"; setTimeout(() => b.textContent = "Copy", 1500);
+    } catch (e) { b.textContent = "Select and copy"; }
+  }));
+</script>
+</body>
+</html>

@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
 # ---------------------------------------------------------------- settings
@@ -457,7 +457,15 @@ def check_token(token: str | None) -> None:
         raise HTTPException(401, "Wrong or missing capture token.")
 
 
-@app.get("/", response_class=PlainTextResponse)
+GUIDE = Path(__file__).parent / "static" / "index.html"
+
+
+@app.get("/", response_class=HTMLResponse)
+def guide() -> str:
+    return GUIDE.read_text()
+
+
+@app.get("/health", response_class=PlainTextResponse)
 def health() -> str:
     return "Reel Capture is running."
 

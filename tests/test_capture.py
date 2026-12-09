@@ -130,3 +130,9 @@ def test_analyze_sends_frames_to_claude(monkeypatch, tmp_path):
     assert [b["type"] for b in blocks].count("image") == 2
     assert blocks[-1]["type"] == "text" and "Categories" in blocks[-1]["text"]
     assert idea["on_screen"] == ["Text overlay: 'Step 1'"]
+
+
+def test_guide_page():
+    r = client.get("/")
+    assert r.status_code == 200 and "Save Idea" in r.text
+    assert client.get("/health").text == "Reel Capture is running."
