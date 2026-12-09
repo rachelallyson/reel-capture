@@ -26,9 +26,10 @@ def fake_fetch_blocked(url, workdir):
             "errors": ["Couldn't fetch the video: login required"]}
 
 
-def setup(monkeypatch, fetch, keys=True):
+def setup(monkeypatch, fetch, tmp_path, keys=True):
     monkeypatch.setattr(m, "fetch_media", fetch)
     monkeypatch.setattr(m, "CAPTURE_TOKEN", "secret")
+    monkeypatch.setattr(m, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(m, "ANTHROPIC_API_KEY", "x" if keys else "")
     monkeypatch.setattr(m, "OPENAI_API_KEY", "x" if keys else "")
     monkeypatch.setattr(m, "transcribe", lambda p, c="": "Start with radish, pea shoots and sunflower. Soak seeds overnight...")
@@ -43,8 +44,8 @@ def setup(monkeypatch, fetch, keys=True):
     })
 
 
-def test_full_capture(monkeypatch):
-    setup(monkeypatch, fake_fetch_ok)
+def test_full_capture(monkeypatch, tmp_path):
+    setup(monkeypatch, fake_fetch_ok, tmp_path)
     r = client.post("/capture", headers={"X-Capture-Token": "secret"},
                     json={"url": "Look at this! https://www.tiktok.com/@plantmom.daily/video/123?is_from_webapp=1 "})
     assert r.status_code == 200, r.text
@@ -60,8 +61,8 @@ def test_full_capture(monkeypatch):
     print("\n" + d["filename"] + "\n" + md)
 
 
-def test_blocked_video_still_saves_link(monkeypatch):
-    setup(monkeypatch, fake_fetch_blocked, keys=False)
+def test_blocked_video_still_saves_link(monkeypatch, tmp_path):
+    setup(monkeypatch, fake_fetch_blocked, tmp_path, keys=False)
     r = client.post("/capture", headers={"X-Capture-Token": "secret"},
                     json={"url": "https://www.instagram.com/reel/ABC123/", "note": "for OnArk onboarding"})
     assert r.status_code == 200
@@ -72,16 +73,51 @@ def test_blocked_video_still_saves_link(monkeypatch):
     print("\n" + r.json()["filename"] + "\n" + md)
 
 
-def test_wrong_token(monkeypatch):
-    setup(monkeypatch, fake_fetch_ok)
+def test_wrong_token(monkeypatch, tmp_path):
+    setup(monkeypatch, fake_fetch_ok, tmp_path)
     r = client.post("/capture", headers={"X-Capture-Token": "nope"}, json={"url": "https://tiktok.com/x"})
     assert r.status_code == 401
 
 
-def test_no_link(monkeypatch):
-    setup(monkeypatch, fake_fetch_ok)
+def test_no_link(monkeypatch, tmp_path):
+    setup(monkeypatch, fake_fetch_ok, tmp_path)
     r = client.post("/capture", headers={"X-Capture-Token": "secret"}, json={"url": "just text"})
     assert r.status_code == 400
+
+
+def test_capture_is_kept_and_listed(monkeypatch, tmp_path):
+    setup(monkeypatch, fake_fetch_ok, tmp_path)
+    h = {"X-Capture-Token": "secret"}
+    r = client.post("/capture", headers=h, json={"url": "https://www.tiktok.com/@a/video/1", "note": "hi"})
+    cid = r.json()["id"]
+    assert isinstance(cid, int)
+    caps = client.get("/captures", headers=h).json()["captures"]
+    assert len(caps) == 1
+    c = caps[0]
+    assert c["id"] == cid and c["captured_at"][:2] == "20" and c["url"] == "https://www.tiktok.com/@a/video/1"
+    assert c["platform"] == "TikTok" and c["creator"] == "plantmom.daily" and c["note"] == "hi"
+    assert c["tags"] == ["microgreens", "indoor garden"] and c["category"] == "Garden & Plants"
+    assert c["title"] and c["summary"] and c["try_this"] and c["markdown"] and c["warnings"] == []
+    assert client.get(f"/captures?after={cid}", headers=h).json() == {"captures": []}
+
+
+def test_captures_auth(monkeypatch, tmp_path):
+    setup(monkeypatch, fake_fetch_ok, tmp_path)
+    assert client.get("/captures").status_code == 401
+    assert client.get("/captures", headers={"X-Capture-Token": "nope"}).status_code == 401
+    monkeypatch.setattr(m, "CAPTURE_TOKEN", "")
+    assert client.get("/captures").status_code == 503
+
+
+def test_storage_failure_is_soft(monkeypatch, tmp_path):
+    setup(monkeypatch, fake_fetch_ok, tmp_path)
+    afile = tmp_path / "afile"
+    afile.write_text("x")
+    monkeypatch.setattr(m, "DATA_DIR", str(afile / "sub"))
+    r = client.post("/capture", headers={"X-Capture-Token": "secret"}, json={"url": "https://www.tiktok.com/@a/video/1"})
+    assert r.status_code == 200
+    assert r.json()["id"] is None
+    assert any(w.startswith("Not saved for brain:") for w in r.json()["warnings"])
 
 
 def test_subtitle_cleaning():

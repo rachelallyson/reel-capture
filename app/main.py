@@ -7,14 +7,17 @@ Flow: iPhone Shortcut (share sheet) -> POST /capture {url} -> this service
   4. returns {filename, markdown} which the Shortcut saves into the vault.
 
 If any step fails the service still returns a usable note with the link,
-so nothing you share is ever lost.
+so nothing you share is ever lost. Each capture is also kept in a SQLite file
+under DATA_DIR, and GET /captures (token required) lets the brain pull them.
 """
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import unicodedata
 from datetime import datetime
@@ -35,6 +38,7 @@ CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
 TRANSCRIBE_MODEL = os.getenv("TRANSCRIBE_MODEL", "gpt-4o-transcribe")
 MAX_FRAMES = int(os.getenv("MAX_FRAMES", "10"))
 TIMEZONE = os.getenv("TIMEZONE", "America/New_York")
+DATA_DIR = os.getenv("DATA_DIR", "/data")
 MAX_VIDEO_SECONDS = int(os.getenv("MAX_VIDEO_SECONDS", "600"))
 CATEGORIES = [
     c.strip()
@@ -468,6 +472,17 @@ def check_token(token: str | None) -> None:
         raise HTTPException(401, "Wrong or missing capture token.")
 
 
+def db() -> sqlite3.Connection:
+    """Open (creating dir and table on first use) the captures database."""
+    Path(DATA_DIR).mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(Path(DATA_DIR) / "captures.db")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS captures ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, captured_at TEXT, payload TEXT)"
+    )
+    return conn
+
+
 GUIDE = Path(__file__).parent / "static" / "index.html"
 
 
@@ -525,8 +540,35 @@ def capture(req: CaptureRequest, x_capture_token: str | None = Header(default=No
         idea["title"] = f"{idea['title']} {when:%H%M}"
 
     markdown = build_note(url, meta, idea, transcript, req.note, when, problems)
+    payload = {
+        "url": url,
+        "platform": meta["platform"],
+        "creator": meta["creator"],
+        "title": idea["title"],
+        "summary": idea.get("summary", ""),
+        "try_this": idea.get("try_this", ""),
+        "category": idea.get("category", "Inbox"),
+        "tags": list(idea.get("tags", [])),
+        "note": req.note or "",
+        "warnings": list(problems),
+        "markdown": markdown,
+    }
+    capture_id = None
+    try:
+        conn = db()
+        try:
+            with conn:
+                capture_id = conn.execute(
+                    "INSERT INTO captures (captured_at, payload) VALUES (?, ?)",
+                    (when.isoformat(timespec="seconds"), json.dumps(payload)),
+                ).lastrowid
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001 - sharing must never fail on storage
+        problems.append(f"Not saved for brain: {str(e)[:150]}")
     return JSONResponse(
         {
+            "id": capture_id,
             "filename": safe_filename(idea["title"], when),
             "title": idea["title"],
             "category": idea.get("category", "Inbox"),
@@ -534,3 +576,25 @@ def capture(req: CaptureRequest, x_capture_token: str | None = Header(default=No
             "warnings": problems,
         }
     )
+
+
+@app.get("/captures")
+def list_captures(
+    after: int = 0,
+    limit: int = 200,
+    x_capture_token: str | None = Header(default=None),
+):
+    if not CAPTURE_TOKEN:
+        raise HTTPException(503, "Set CAPTURE_TOKEN to enable listing.")
+    if not hmac.compare_digest((x_capture_token or "").encode(), CAPTURE_TOKEN.encode()):
+        raise HTTPException(401, "Wrong or missing capture token.")
+    limit = max(1, min(limit, 500))
+    conn = db()
+    try:
+        rows = conn.execute(
+            "SELECT id, captured_at, payload FROM captures WHERE id > ? ORDER BY id LIMIT ?",
+            (after, limit),
+        ).fetchall()
+    finally:
+        conn.close()
+    return {"captures": [{"id": i, "captured_at": at, **json.loads(p)} for i, at, p in rows]}
