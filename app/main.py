@@ -32,9 +32,10 @@ CAPTURE_TOKEN = os.getenv("CAPTURE_TOKEN", "")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
-TRANSCRIBE_MODEL = os.getenv("TRANSCRIBE_MODEL", "gpt-4o-mini-transcribe")
+TRANSCRIBE_MODEL = os.getenv("TRANSCRIBE_MODEL", "gpt-4o-transcribe")
+MAX_FRAMES = int(os.getenv("MAX_FRAMES", "10"))
 TIMEZONE = os.getenv("TIMEZONE", "America/New_York")
-MAX_AUDIO_SECONDS = int(os.getenv("MAX_AUDIO_SECONDS", "600"))
+MAX_VIDEO_SECONDS = int(os.getenv("MAX_VIDEO_SECONDS", "600"))
 CATEGORIES = [
     c.strip()
     for c in os.getenv(
@@ -104,23 +105,23 @@ def tag_slug(s: str) -> str:
 
 
 def fetch_media(url: str, workdir: Path) -> dict:
-    """Get metadata + audio file (best effort). Never raises."""
+    """Get metadata, audio, frames and subtitles (best effort). Never raises."""
     import yt_dlp
 
-    out: dict = {"info": {}, "audio_path": None, "subtitles": "", "errors": []}
+    out: dict = {"info": {}, "audio_path": None, "frames": [], "subtitles": "", "errors": []}
     opts = {
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
         "outtmpl": str(workdir / "media.%(ext)s"),
-        "format": "bestaudio/best",
-        "postprocessors": [
-            {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "64"}
-        ],
+        # small video is plenty for reading on-screen text, keeps it fast
+        "format": "best[height<=720][vcodec!=none][acodec!=none]/bv*[height<=720]+ba/best",
+        "merge_output_format": "mp4",
         "writesubtitles": True,
         "writeautomaticsub": True,
         "subtitleslangs": ["en.*", "eng.*", "en"],
         "subtitlesformat": "vtt/srt/best",
+        "writethumbnail": True,
         "socket_timeout": 20,
     }
     if COOKIES_TXT:
@@ -133,20 +134,66 @@ def fetch_media(url: str, workdir: Path) -> dict:
             info = ydl.extract_info(url, download=False)
             out["info"] = info or {}
             duration = (info or {}).get("duration") or 0
-            if duration and duration > MAX_AUDIO_SECONDS:
-                out["errors"].append(f"Video is {int(duration)}s; skipped audio download.")
+            if duration and duration > MAX_VIDEO_SECONDS:
+                out["errors"].append(f"Video is {int(duration)}s long; only the caption was used.")
             else:
                 ydl.download([url])
     except Exception as e:  # noqa: BLE001 - we want a note no matter what
         out["errors"].append(f"Couldn't fetch the video: {str(e)[:200]}")
 
-    mp3s = list(workdir.glob("media*.mp3"))
-    if mp3s:
-        out["audio_path"] = mp3s[0]
+    videos = [p for p in workdir.glob("media*") if p.suffix.lower() in (".mp4", ".mov", ".webm", ".mkv", ".m4v")]
+    if videos:
+        video = videos[0]
+        out["audio_path"] = extract_audio(video, workdir)
+        out["frames"] = extract_frames(video, workdir, out["info"].get("duration") or 0)
+    if not out["frames"]:
+        # photo posts / carousels: use whatever images came down
+        imgs = [p for p in workdir.glob("media*") if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp")]
+        out["frames"] = [shrink_image(p, workdir) for p in imgs[:MAX_FRAMES]]
+        out["frames"] = [f for f in out["frames"] if f]
     subs = sorted(workdir.glob("media*.vtt")) + sorted(workdir.glob("media*.srt"))
     if subs:
         out["subtitles"] = clean_subtitles(subs[0].read_text(errors="ignore"))
     return out
+
+
+def run_ffmpeg(args: list[str]) -> bool:
+    import subprocess
+
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *args],
+                       capture_output=True, timeout=120)
+    return r.returncode == 0
+
+
+def extract_audio(video: Path, workdir: Path) -> Path | None:
+    out = workdir / "audio.mp3"
+    # mono, 16 kHz, light loudness normalising: what speech models like best
+    ok = run_ffmpeg(["-i", str(video), "-vn", "-ac", "1", "-ar", "16000",
+                     "-af", "loudnorm", "-b:a", "48k", str(out)])
+    return out if ok and out.exists() and out.stat().st_size > 2000 else None
+
+
+def extract_frames(video: Path, workdir: Path, duration: float) -> list[Path]:
+    """One pass, in time order: the first frame, every scene change (new text
+    overlay, new step) and at least one frame every few seconds. Then spread
+    down to MAX_FRAMES, 768px wide."""
+    fdir = workdir / "frames"
+    fdir.mkdir(exist_ok=True)
+    gap = max(1.5, (duration or 30) / MAX_FRAMES)
+    select = (f"select='isnan(prev_selected_t)+gt(scene\\,0.22)"
+              f"+gte(t-prev_selected_t\\,{gap:.2f})',scale=768:-2")
+    run_ffmpeg(["-i", str(video), "-vf", select, "-vsync", "vfr",
+                "-q:v", "4", "-frames:v", "120", str(fdir / "f_%04d.jpg")])
+    frames = sorted(fdir.glob("f_*.jpg"))
+    if len(frames) > MAX_FRAMES:  # spread the picks across the video
+        step = len(frames) / MAX_FRAMES
+        frames = [frames[int(i * step)] for i in range(MAX_FRAMES)]
+    return frames
+
+
+def shrink_image(img: Path, workdir: Path) -> Path | None:
+    out = workdir / f"img_{img.stem}.jpg"
+    return out if run_ffmpeg(["-i", str(img), "-vf", "scale='min(768,iw)':-2", str(out)]) else None
 
 
 def clean_subtitles(text: str) -> str:
@@ -167,19 +214,28 @@ def clean_subtitles(text: str) -> str:
     return " ".join(lines)
 
 
-def transcribe(audio_path: Path) -> str:
+def transcribe(audio_path: Path, context: str = "") -> str:
+    """OpenAI transcription. The caption is passed as a hint so names,
+    brands and jargon get spelled right. Falls back to whisper-1."""
     if not OPENAI_API_KEY or not audio_path:
         return ""
-    with open(audio_path, "rb") as f:
-        r = httpx.post(
-            "https://api.openai.com/v1/audio/transcriptions",
-            headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
-            data={"model": TRANSCRIBE_MODEL, "response_format": "text"},
-            files={"file": (audio_path.name, f, "audio/mpeg")},
-            timeout=90,
-        )
-    r.raise_for_status()
-    return r.text.strip()
+    last_err = None
+    for model in dict.fromkeys([TRANSCRIBE_MODEL, "whisper-1"]):
+        try:
+            with open(audio_path, "rb") as f:
+                r = httpx.post(
+                    "https://api.openai.com/v1/audio/transcriptions",
+                    headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
+                    data={"model": model, "response_format": "text",
+                          "prompt": context[:800]},
+                    files={"file": (audio_path.name, f, "audio/mpeg")},
+                    timeout=120,
+                )
+            r.raise_for_status()
+            return r.text.strip()
+        except Exception as e:  # noqa: BLE001
+            last_err = e
+    raise RuntimeError(str(last_err))
 
 
 # ---------------------------------------------------------------- Claude
@@ -196,7 +252,8 @@ IDEA_TOOL = {
             "try_this": {"type": "string", "description": "One concrete next action Rachel could take to use this idea. Empty if none fits."},
             "category": {"type": "string", "description": "Best-fitting category from the provided list."},
             "tags": {"type": "array", "items": {"type": "string"}, "description": "3-6 short lowercase topic tags."},
-            "resources": {"type": "array", "items": {"type": "string"}, "description": "Tools, apps, books, products or websites named in the video."},
+            "resources": {"type": "array", "items": {"type": "string"}, "description": "Tools, apps, books, products or websites named or shown in the video."},
+            "on_screen": {"type": "array", "items": {"type": "string"}, "description": "What the frames show that the audio doesn't: on-screen text overlays (quote them), steps demonstrated, settings/menus, ingredients, layouts, products. Empty if the frames add nothing."},
         },
         "required": ["title", "summary", "takeaways", "category", "tags"],
     },
@@ -207,11 +264,14 @@ SYSTEM = (
     "(OnArk, a Planning Center church check-in SaaS), systems consultant (Systems That Care), "
     "app builder, writer, and gardener. Capture the useful idea faithfully - don't invent "
     "details that aren't in the material. If the material is thin (no transcript), say what "
-    "you can from the caption and keep takeaways honest and short."
+    "you can from the caption and keep takeaways honest and short. You'll often get frames "
+    "from the video in order: read any on-screen text carefully (many reels put the real "
+    "content in text overlays with music instead of speech) and use what's shown to fill in "
+    "steps, names and specifics the transcript misses."
 )
 
 
-def analyze(meta: dict, transcript: str, user_note: str | None) -> dict:
+def analyze(meta: dict, transcript: str, user_note: str | None, frames: list[Path] | None = None) -> dict:
     material = {
         "platform": meta.get("platform"),
         "creator": meta.get("creator"),
@@ -223,22 +283,25 @@ def analyze(meta: dict, transcript: str, user_note: str | None) -> dict:
     }
     from anthropic import Anthropic
 
+    import base64
+
+    content: list = []
+    for i, fr in enumerate(frames or []):
+        content.append({"type": "text", "text": f"Frame {i + 1}:"})
+        content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                        "data": base64.b64encode(fr.read_bytes()).decode()}})
+    content.append({"type": "text", "text": (
+        f"Categories to choose from: {', '.join(CATEGORIES)}\n\n"
+        f"Material:\n{json.dumps(material, ensure_ascii=False, indent=2)}")})
+
     client = Anthropic(api_key=ANTHROPIC_API_KEY)
     msg = client.messages.create(
         model=CLAUDE_MODEL,
-        max_tokens=1200,
+        max_tokens=2000,
         system=SYSTEM,
         tools=[IDEA_TOOL],
         tool_choice={"type": "tool", "name": "save_idea"},
-        messages=[
-            {
-                "role": "user",
-                "content": (
-                    f"Categories to choose from: {', '.join(CATEGORIES)}\n\n"
-                    f"Material:\n{json.dumps(material, ensure_ascii=False, indent=2)}"
-                ),
-            }
-        ],
+        messages=[{"role": "user", "content": content}],
     )
     for block in msg.content:
         if block.type == "tool_use":
@@ -291,6 +354,8 @@ def build_note(url: str, meta: dict, idea: dict, transcript: str, user_note: str
         body += ["## Takeaways"] + [f"- {t}" for t in idea["takeaways"]] + [""]
     if idea.get("try_this"):
         body += ["## Try this", f"- [ ] {idea['try_this']}", ""]
+    if idea.get("on_screen"):
+        body += ["## On screen"] + [f"- {t}" for t in idea["on_screen"]] + [""]
     if idea.get("resources"):
         body += ["## Mentioned"] + [f"- {r}" for r in idea["resources"]] + [""]
     if meta.get("description"):
@@ -337,7 +402,8 @@ def capture(req: CaptureRequest, x_capture_token: str | None = Header(default=No
         transcript = ""
         if fetched["audio_path"] and OPENAI_API_KEY:
             try:
-                transcript = transcribe(fetched["audio_path"])
+                hint = " ".join([meta["title"], meta["description"], " ".join(meta["hashtags"])])
+                transcript = transcribe(fetched["audio_path"], hint)
             except Exception as e:  # noqa: BLE001
                 problems.append(f"Transcription failed: {str(e)[:150]}")
         if not transcript and fetched["subtitles"]:
@@ -345,14 +411,15 @@ def capture(req: CaptureRequest, x_capture_token: str | None = Header(default=No
         if not transcript and fetched["audio_path"] and not OPENAI_API_KEY:
             problems.append("No OPENAI_API_KEY set, so the audio wasn't transcribed.")
 
-    idea = None
-    if ANTHROPIC_API_KEY:
-        try:
-            idea = analyze(meta, transcript, req.note)
-        except Exception as e:  # noqa: BLE001
-            problems.append(f"Summary failed: {str(e)[:150]}")
-    else:
-        problems.append("No ANTHROPIC_API_KEY set, so no AI summary.")
+        idea = None
+        if ANTHROPIC_API_KEY:
+            try:
+                idea = analyze(meta, transcript, req.note, fetched["frames"])
+            except Exception as e:  # noqa: BLE001
+                problems.append(f"Summary failed: {str(e)[:150]}")
+        else:
+            problems.append("No ANTHROPIC_API_KEY set, so no AI summary.")
+
     if not idea:
         idea = fallback_idea(meta)
         # generic fallback titles would collide; add the time

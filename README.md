@@ -1,10 +1,10 @@
 # Reel Capture
 
-Share a TikTok or Instagram reel from your iPhone and get a finished idea note in your Obsidian vault. The note has a title, summary, takeaways, a "try this" checkbox, tags, a category and the transcript.
+Share a TikTok or Instagram reel from your iPhone and get a finished idea note in your Obsidian vault. The service transcribes the audio and also looks at frames from the video, so on-screen text, steps and products get captured too. The note has a title, summary, takeaways, an "On screen" section, a "try this" checkbox, tags, a category and the transcript.
 
 ```
 Share ▸ "Save Idea"  →  Reel Capture service  →  new note in  Vault/Ideas/
-                         (yt-dlp → transcribe → Claude)
+                         (yt-dlp → transcribe + frames → Claude)
 ```
 
 If a video can't be downloaded (Instagram sometimes blocks this), you still get a note with the link, the caption when it's available, and anything you typed.
@@ -65,7 +65,7 @@ Each note has properties (`category`, `tags`, `platform`, `status: new`). That m
 
 - **The note says "Couldn't fetch the video."** Instagram rate-limits cloud servers. The link is still saved. If this happens often, export your Instagram cookies to a `cookies.txt` (with a browser extension such as "Get cookies.txt LOCALLY") and paste the contents into a `YTDLP_COOKIES` variable.
 - **TikTok or Instagram stops working entirely.** The platforms change often. The container runs `pip install -U yt-dlp` on every start, so redeploying in Railway usually fixes it.
-- **The Shortcut times out on a long video.** Videos over 10 minutes skip the audio step (`MAX_AUDIO_SECONDS`). Shorter videos should finish well under a minute.
+- **The Shortcut times out on a long video.** Videos over 10 minutes only use the caption (`MAX_VIDEO_SECONDS`). Shorter videos should finish well under a minute.
 
 ## Run locally / test
 
