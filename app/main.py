@@ -53,6 +53,15 @@ COOKIES_TXT = os.getenv("YTDLP_COOKIES", "")
 app = FastAPI(title="Reel Capture")
 
 
+@app.on_event("startup")
+def _warm_whisper() -> None:
+    """Load the local Whisper model in the background so the first share isn't slow."""
+    if not OPENAI_API_KEY:
+        import threading
+
+        threading.Thread(target=local_model, daemon=True).start()
+
+
 class CaptureRequest(BaseModel):
     url: str
     note: str | None = None  # optional thought typed in the share sheet
@@ -214,11 +223,45 @@ def clean_subtitles(text: str) -> str:
     return " ".join(lines)
 
 
+LOCAL_WHISPER_MODEL = os.getenv("LOCAL_WHISPER_MODEL", "small")
+_local_model = None
+
+
+def local_model():
+    global _local_model
+    if _local_model is None:
+        from faster_whisper import WhisperModel
+
+        _local_model = WhisperModel(LOCAL_WHISPER_MODEL, device="cpu", compute_type="int8")
+    return _local_model
+
+
+def transcribe_local(audio_path: Path, context: str = "") -> str:
+    """Free, on-server Whisper. Used when there's no OpenAI key."""
+    import subprocess
+
+    import numpy as np
+
+    # decode with ffmpeg ourselves (avoids PyAV version mismatches)
+    raw = subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-i", str(audio_path), "-f", "f32le",
+         "-ac", "1", "-ar", "16000", "-"], capture_output=True, timeout=120, check=True,
+    ).stdout
+    audio = np.frombuffer(raw, dtype=np.float32)
+    segments, _ = local_model().transcribe(
+        audio, beam_size=5, vad_filter=True,
+        initial_prompt=context[:500] or None,
+    )
+    return " ".join(s.text.strip() for s in segments).strip()
+
+
 def transcribe(audio_path: Path, context: str = "") -> str:
-    """OpenAI transcription. The caption is passed as a hint so names,
-    brands and jargon get spelled right. Falls back to whisper-1."""
-    if not OPENAI_API_KEY or not audio_path:
+    """OpenAI transcription if a key is set, otherwise local Whisper. The
+    caption is passed as a hint so names, brands and jargon come out right."""
+    if not audio_path:
         return ""
+    if not OPENAI_API_KEY:
+        return transcribe_local(audio_path, context)
     last_err = None
     for model in dict.fromkeys([TRANSCRIBE_MODEL, "whisper-1"]):
         try:
@@ -400,7 +443,7 @@ def capture(req: CaptureRequest, x_capture_token: str | None = Header(default=No
         }
 
         transcript = ""
-        if fetched["audio_path"] and OPENAI_API_KEY:
+        if fetched["audio_path"]:
             try:
                 hint = " ".join([meta["title"], meta["description"], " ".join(meta["hashtags"])])
                 transcript = transcribe(fetched["audio_path"], hint)
@@ -408,8 +451,6 @@ def capture(req: CaptureRequest, x_capture_token: str | None = Header(default=No
                 problems.append(f"Transcription failed: {str(e)[:150]}")
         if not transcript and fetched["subtitles"]:
             transcript = fetched["subtitles"]
-        if not transcript and fetched["audio_path"] and not OPENAI_API_KEY:
-            problems.append("No OPENAI_API_KEY set, so the audio wasn't transcribed.")
 
         idea = None
         if ANTHROPIC_API_KEY:
