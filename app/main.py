@@ -373,6 +373,7 @@ def analyze(meta: dict, transcript: str, user_note: str | None, frames: list[Pat
         content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                         "data": base64.b64encode(fr.read_bytes()).decode()}})
     content.append({"type": "text", "text": (
+        "Write up this video by calling the save_idea tool.\n\n"
         f"Categories to choose from: {', '.join(CATEGORIES)}\n\n"
         f"Material:\n{json.dumps(material, ensure_ascii=False, indent=2)}")})
 
@@ -382,12 +383,22 @@ def analyze(meta: dict, transcript: str, user_note: str | None, frames: list[Pat
         max_tokens=2000,
         system=SYSTEM,
         tools=[IDEA_TOOL],
-        tool_choice={"type": "tool", "name": "save_idea"},
+        tool_choice={"type": "auto"},
         messages=[{"role": "user", "content": content}],
     )
     for block in msg.content:
         if block.type == "tool_use":
             return dict(block.input)
+    # fallback: model answered in text; pull out a JSON object if there is one
+    text = "".join(getattr(b, "text", "") for b in msg.content)
+    m = re.search(r"\{.*\}", text, re.S)
+    if m:
+        try:
+            d = json.loads(m.group(0))
+            if d.get("title"):
+                return d
+        except ValueError:
+            pass
     raise RuntimeError("Claude returned no idea.")
 
 
