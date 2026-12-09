@@ -1,0 +1,370 @@
+"""Reel Capture: turn a shared TikTok / Instagram link into an Obsidian idea note.
+
+Flow: iPhone Shortcut (share sheet) -> POST /capture {url} -> this service
+  1. pulls caption, creator, title and (if possible) audio with yt-dlp
+  2. transcribes the audio (OpenAI) or falls back to platform subtitles
+  3. asks Claude for a title, summary, key takeaways, category and tags
+  4. returns {filename, markdown} which the Shortcut saves into the vault.
+
+If any step fails the service still returns a usable note with the link,
+so nothing you share is ever lost.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+import unicodedata
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import httpx
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import JSONResponse, PlainTextResponse
+from pydantic import BaseModel
+
+# ---------------------------------------------------------------- settings
+
+CAPTURE_TOKEN = os.getenv("CAPTURE_TOKEN", "")
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
+TRANSCRIBE_MODEL = os.getenv("TRANSCRIBE_MODEL", "gpt-4o-mini-transcribe")
+TIMEZONE = os.getenv("TIMEZONE", "America/New_York")
+MAX_AUDIO_SECONDS = int(os.getenv("MAX_AUDIO_SECONDS", "600"))
+CATEGORIES = [
+    c.strip()
+    for c in os.getenv(
+        "CATEGORIES",
+        "OnArk, Systems That Care, Pulsily, Church & Ministry, Leadership, "
+        "Book & Writing, Garden & Plants, Home, Business & Marketing, "
+        "Tech & AI, Productivity, Personal",
+    ).split(",")
+    if c.strip()
+]
+# Optional: Instagram often needs a logged-in session. Paste a Netscape
+# cookies.txt into this env var if Instagram audio keeps failing.
+COOKIES_TXT = os.getenv("YTDLP_COOKIES", "")
+
+app = FastAPI(title="Reel Capture")
+
+
+class CaptureRequest(BaseModel):
+    url: str
+    note: str | None = None  # optional thought typed in the share sheet
+
+
+# ---------------------------------------------------------------- helpers
+
+URL_RE = re.compile(r"https?://\S+")
+
+
+def extract_url(raw: str) -> str:
+    """Share sheets sometimes send 'Check this out! https://...' - pull the link."""
+    m = URL_RE.search(raw or "")
+    if not m:
+        raise HTTPException(400, "No link found in what was shared.")
+    return m.group(0).rstrip(").,]>\"'")
+
+
+def detect_platform(url: str) -> str:
+    u = url.lower()
+    if "tiktok.com" in u:
+        return "TikTok"
+    if "instagram.com" in u or "instagr.am" in u:
+        return "Instagram"
+    if "youtube.com" in u or "youtu.be" in u:
+        return "YouTube"
+    if "facebook.com" in u or "fb.watch" in u:
+        return "Facebook"
+    return "Web"
+
+
+def safe_filename(title: str, when: datetime) -> str:
+    """Letters, digits, spaces, . _ - only, so iCloud/Obsidian never choke."""
+    t = unicodedata.normalize("NFKC", title or "Idea")
+    t = re.sub(r"[^\w\s.\-]", "", t, flags=re.UNICODE)
+    t = re.sub(r"\s+", " ", t).strip()[:70].strip(" .-") or "Idea"
+    return f"{when:%Y-%m-%d} {t}.md"
+
+
+def yaml_str(s: str) -> str:
+    return json.dumps(s or "", ensure_ascii=False)
+
+
+def tag_slug(s: str) -> str:
+    s = re.sub(r"[^\w\s\-/]", "", s.lower(), flags=re.UNICODE)
+    return re.sub(r"[\s_]+", "-", s).strip("-")
+
+
+# ---------------------------------------------------------------- fetching
+
+
+def fetch_media(url: str, workdir: Path) -> dict:
+    """Get metadata + audio file (best effort). Never raises."""
+    import yt_dlp
+
+    out: dict = {"info": {}, "audio_path": None, "subtitles": "", "errors": []}
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "outtmpl": str(workdir / "media.%(ext)s"),
+        "format": "bestaudio/best",
+        "postprocessors": [
+            {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "64"}
+        ],
+        "writesubtitles": True,
+        "writeautomaticsub": True,
+        "subtitleslangs": ["en.*", "eng.*", "en"],
+        "subtitlesformat": "vtt/srt/best",
+        "socket_timeout": 20,
+    }
+    if COOKIES_TXT:
+        cookie_file = workdir / "cookies.txt"
+        cookie_file.write_text(COOKIES_TXT)
+        opts["cookiefile"] = str(cookie_file)
+
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+            out["info"] = info or {}
+            duration = (info or {}).get("duration") or 0
+            if duration and duration > MAX_AUDIO_SECONDS:
+                out["errors"].append(f"Video is {int(duration)}s; skipped audio download.")
+            else:
+                ydl.download([url])
+    except Exception as e:  # noqa: BLE001 - we want a note no matter what
+        out["errors"].append(f"Couldn't fetch the video: {str(e)[:200]}")
+
+    mp3s = list(workdir.glob("media*.mp3"))
+    if mp3s:
+        out["audio_path"] = mp3s[0]
+    subs = sorted(workdir.glob("media*.vtt")) + sorted(workdir.glob("media*.srt"))
+    if subs:
+        out["subtitles"] = clean_subtitles(subs[0].read_text(errors="ignore"))
+    return out
+
+
+def clean_subtitles(text: str) -> str:
+    lines, last = [], None
+    for line in text.splitlines():
+        line = line.strip()
+        if (
+            not line
+            or line.startswith(("WEBVTT", "Kind:", "Language:", "NOTE"))
+            or "-->" in line
+            or line.isdigit()
+        ):
+            continue
+        line = re.sub(r"<[^>]+>", "", line)
+        if line and line != last:
+            lines.append(line)
+            last = line
+    return " ".join(lines)
+
+
+def transcribe(audio_path: Path) -> str:
+    if not OPENAI_API_KEY or not audio_path:
+        return ""
+    with open(audio_path, "rb") as f:
+        r = httpx.post(
+            "https://api.openai.com/v1/audio/transcriptions",
+            headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
+            data={"model": TRANSCRIBE_MODEL, "response_format": "text"},
+            files={"file": (audio_path.name, f, "audio/mpeg")},
+            timeout=90,
+        )
+    r.raise_for_status()
+    return r.text.strip()
+
+
+# ---------------------------------------------------------------- Claude
+
+IDEA_TOOL = {
+    "name": "save_idea",
+    "description": "Save the structured idea extracted from a short social video.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "description": "Short, specific note title (max ~8 words). Name the idea, not the video."},
+            "summary": {"type": "string", "description": "1-2 sentences: what the idea is and why it's useful."},
+            "takeaways": {"type": "array", "items": {"type": "string"}, "description": "2-6 concrete, actionable takeaways, steps, or specifics (names of tools, products, numbers) mentioned."},
+            "try_this": {"type": "string", "description": "One concrete next action Rachel could take to use this idea. Empty if none fits."},
+            "category": {"type": "string", "description": "Best-fitting category from the provided list."},
+            "tags": {"type": "array", "items": {"type": "string"}, "description": "3-6 short lowercase topic tags."},
+            "resources": {"type": "array", "items": {"type": "string"}, "description": "Tools, apps, books, products or websites named in the video."},
+        },
+        "required": ["title", "summary", "takeaways", "category", "tags"],
+    },
+}
+
+SYSTEM = (
+    "You turn short social videos into idea notes for Rachel, a church-tech founder "
+    "(OnArk, a Planning Center church check-in SaaS), systems consultant (Systems That Care), "
+    "app builder, writer, and gardener. Capture the useful idea faithfully - don't invent "
+    "details that aren't in the material. If the material is thin (no transcript), say what "
+    "you can from the caption and keep takeaways honest and short."
+)
+
+
+def analyze(meta: dict, transcript: str, user_note: str | None) -> dict:
+    material = {
+        "platform": meta.get("platform"),
+        "creator": meta.get("creator"),
+        "video_title": meta.get("title"),
+        "caption": meta.get("description"),
+        "hashtags": meta.get("hashtags"),
+        "transcript": transcript[:15000],
+        "rachels_note": user_note or "",
+    }
+    from anthropic import Anthropic
+
+    client = Anthropic(api_key=ANTHROPIC_API_KEY)
+    msg = client.messages.create(
+        model=CLAUDE_MODEL,
+        max_tokens=1200,
+        system=SYSTEM,
+        tools=[IDEA_TOOL],
+        tool_choice={"type": "tool", "name": "save_idea"},
+        messages=[
+            {
+                "role": "user",
+                "content": (
+                    f"Categories to choose from: {', '.join(CATEGORIES)}\n\n"
+                    f"Material:\n{json.dumps(material, ensure_ascii=False, indent=2)}"
+                ),
+            }
+        ],
+    )
+    for block in msg.content:
+        if block.type == "tool_use":
+            return dict(block.input)
+    raise RuntimeError("Claude returned no idea.")
+
+
+def fallback_idea(meta: dict) -> dict:
+    caption = (meta.get("description") or "").strip()
+    first_line = caption.splitlines()[0] if caption else ""
+    title = meta.get("title") or first_line[:60] or f"{meta.get('platform')} idea"
+    return {
+        "title": title,
+        "summary": caption[:400] or "Saved link - open it to rewatch.",
+        "takeaways": [],
+        "try_this": "",
+        "category": "Inbox",
+        "tags": [],
+        "resources": [],
+    }
+
+
+# ---------------------------------------------------------------- note
+
+
+def build_note(url: str, meta: dict, idea: dict, transcript: str, user_note: str | None,
+               when: datetime, problems: list[str]) -> str:
+    tags = ["idea", tag_slug(meta["platform"])] + [tag_slug(t) for t in idea.get("tags", [])]
+    tags = list(dict.fromkeys(t for t in tags if t))
+    fm = [
+        "---",
+        f"title: {yaml_str(idea['title'])}",
+        f"source: {yaml_str(url)}",
+        f"platform: {meta['platform']}",
+        f"creator: {yaml_str(meta.get('creator') or '')}",
+        f"category: {yaml_str(idea.get('category') or 'Inbox')}",
+        "tags: [" + ", ".join(tags) + "]",
+        f"captured: {when:%Y-%m-%d %H:%M}",
+        "status: new",
+        "---",
+        "",
+    ]
+    body = [f"# {idea['title']}", ""]
+    body.append(f"[Watch on {meta['platform']}]({url})" + (f" · {meta['creator']}" if meta.get("creator") else ""))
+    body.append("")
+    if user_note:
+        body += ["> [!note] My note", f"> {user_note.strip()}", ""]
+    body += ["## The idea", idea.get("summary", "").strip(), ""]
+    if idea.get("takeaways"):
+        body += ["## Takeaways"] + [f"- {t}" for t in idea["takeaways"]] + [""]
+    if idea.get("try_this"):
+        body += ["## Try this", f"- [ ] {idea['try_this']}", ""]
+    if idea.get("resources"):
+        body += ["## Mentioned"] + [f"- {r}" for r in idea["resources"]] + [""]
+    if meta.get("description"):
+        body += ["## Original caption", "```", meta["description"].strip()[:2000], "```", ""]
+    if transcript:
+        body += ["> [!quote]- Transcript"] + [f"> {ln}" for ln in transcript.strip().splitlines()] + [""]
+    if problems:
+        body += ["> [!warning] Capture notes"] + [f"> - {p}" for p in problems] + [""]
+    return "\n".join(fm + body)
+
+
+# ---------------------------------------------------------------- routes
+
+
+def check_token(token: str | None) -> None:
+    if CAPTURE_TOKEN and token != CAPTURE_TOKEN:
+        raise HTTPException(401, "Wrong or missing capture token.")
+
+
+@app.get("/", response_class=PlainTextResponse)
+def health() -> str:
+    return "Reel Capture is running."
+
+
+@app.post("/capture")
+def capture(req: CaptureRequest, x_capture_token: str | None = Header(default=None)):
+    check_token(x_capture_token)
+    url = extract_url(req.url)
+    when = datetime.now(ZoneInfo(TIMEZONE))
+    problems: list[str] = []
+
+    with tempfile.TemporaryDirectory() as tmp:
+        fetched = fetch_media(url, Path(tmp))
+        problems += fetched["errors"]
+        info = fetched["info"]
+        meta = {
+            "platform": detect_platform(url),
+            "creator": info.get("uploader") or info.get("creator") or info.get("channel") or "",
+            "title": (info.get("title") or "").strip(),
+            "description": (info.get("description") or "").strip(),
+            "hashtags": info.get("tags") or [],
+        }
+
+        transcript = ""
+        if fetched["audio_path"] and OPENAI_API_KEY:
+            try:
+                transcript = transcribe(fetched["audio_path"])
+            except Exception as e:  # noqa: BLE001
+                problems.append(f"Transcription failed: {str(e)[:150]}")
+        if not transcript and fetched["subtitles"]:
+            transcript = fetched["subtitles"]
+        if not transcript and fetched["audio_path"] and not OPENAI_API_KEY:
+            problems.append("No OPENAI_API_KEY set, so the audio wasn't transcribed.")
+
+    idea = None
+    if ANTHROPIC_API_KEY:
+        try:
+            idea = analyze(meta, transcript, req.note)
+        except Exception as e:  # noqa: BLE001
+            problems.append(f"Summary failed: {str(e)[:150]}")
+    else:
+        problems.append("No ANTHROPIC_API_KEY set, so no AI summary.")
+    if not idea:
+        idea = fallback_idea(meta)
+        # generic fallback titles would collide; add the time
+        idea["title"] = f"{idea['title']} {when:%H%M}"
+
+    markdown = build_note(url, meta, idea, transcript, req.note, when, problems)
+    return JSONResponse(
+        {
+            "filename": safe_filename(idea["title"], when),
+            "title": idea["title"],
+            "category": idea.get("category", "Inbox"),
+            "markdown": markdown,
+            "warnings": problems,
+        }
+    )
